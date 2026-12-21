@@ -12,7 +12,7 @@ Usage:
     python ste_check.py --select not-x-but-y,chatbot FILE
     python ste_check.py --max-findings 5 FILE
     python ste_check.py --list-rules
-    python ste_check.py --compare ORIGINAL REWRITE
+    python ste_check.py --compare ORIGINAL REWRITE [--check-additions]
     cat draft.txt | python ste_check.py -
     python ste_check.py --json FILE
 
@@ -26,7 +26,8 @@ Inline suppression comments (ignored inside code blocks and inline code):
 An unknown rule name in a comment gives a 'directive' finding.
 
 --compare lists numbers, code, CLI flags, URLs, quotes and hedges that are in
-ORIGINAL but not in REWRITE (fidelity-* rules). It does not check meaning.
+ORIGINAL but not in REWRITE (fidelity-* rules). Add --check-additions to
+report new numbers, code, URLs and quotes too. It does not check meaning.
 
 Exit code: 0 if findings <= --max-findings (default 0), 1 if more, 2 on usage error.
 """
@@ -185,19 +186,19 @@ MD_LINK_RE = re.compile(
     r"\[([^\[\]]*)\]\(((?:[^()\s\[\]]|\([^()\s\[\]]*\)|\[[\da-fA-F:.]+\])*)"
     r"(?:\s[^)\[]*)?\)"
 )
-BARE_URL_RE = re.compile(r"https?://[^\s)>\]\"']+")
-NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])v?\d+(?:[.,]\d+)*(?:\+|%|[A-Za-z]+)?(?![A-Za-z0-9_])", re.I)
+BARE_URL_RE = re.compile(r"""https?://(?:[^\s()>\]"'“”]|\([^\s()]*\))+""")
+# Signs belong to standalone values, but a hyphen in 10-15 is a separator.
+NUMBER_TOKEN_RE = re.compile(
+    r"(?<!\w)(?:(?P<bound>up to|at most|at least|more than|less than)\s+)?"
+    r"(?P<value>\d{4}-\d{2}-\d{2}|[+\-−]?v?\d+(?:[.,x×]\d+)*(?:\+|%|°[cf]|[A-Za-z]+)?)(?!\w)",
+    re.I,
+)
 CLI_FLAG_RE = re.compile(r"(?<![\w-])--[A-Za-z][\w-]*")
 QUOTE_SPAN_RE = re.compile(r"\"([^\"\n]+)\"|“([^“”\n]+)”")
-HEDGE_SOURCE_RE = re.compile(
-    r"\b(?:may|might|could|probably|possibly|perhaps|likely|sometimes|usually|in most cases|tends?\s+to)\b",
+HEDGE_RE = re.compile(
+    r"\b(?:may(?!\s+\d)|might|could|can|probably|possibly|perhaps|likely|sometimes|usually|in most cases|tends?\s+to)\b",
     re.I,
 )
-HEDGE_PRESERVED_RE = re.compile(
-    r"\b(?:may|might|could|can|probably|possibly|perhaps|likely|sometimes|usually|in most cases|tends?\s+to)\b",
-    re.I,
-)
-
 
 
 @dataclass
@@ -206,6 +207,11 @@ class Finding:
     rule: str
     message: str
     excerpt: str
+
+
+@dataclass
+class ComparisonFinding(Finding):
+    side: str
 
 
 def _parse_directive_rules(raw: str | None) -> set[str]:
@@ -386,137 +392,108 @@ def _scan_blocks(text: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]
     return prose, fenced
 
 
-def _extract_fidelity_items(text: str) -> dict:
-    """Extract factual anchors (code, URLs, numbers, quotes, hedges) with line numbers."""
+def _extract_fidelity_items(text: str) -> dict[str, list[tuple[int, str, str]]]:
+    """Collect (line, value, excerpt) by type. Keep code and URLs out of prose."""
+    items = {name: [] for name in ("fenced", "code", "url", "number", "quote", "hedge")}
     prose, fenced = _scan_blocks(text)
-    inline_code: list[tuple[int, str, str]] = []
-    urls: list[tuple[int, str, str]] = []
-    numbers: list[tuple[int, str, str]] = []
-    quotes: list[tuple[int, str, str]] = []
-    hedges: list[tuple[int, str, str]] = []
-    preserved_hedges: list[str] = []
+    for no, block in fenced:
+        if block:
+            items["fenced"].append((no, block, block.splitlines()[0][:80]))
 
-    for no, raw_line in prose:
-        excerpt = raw_line.strip()[:100]
-        for m in INLINE_CODE_RE.finditer(raw_line):
-            inline_code.append((no, m.group(2), excerpt))
+    for no, line in prose:
+        if not line:
+            continue
+        excerpt = line.strip()[:100]
+        for m in INLINE_CODE_RE.finditer(line):
+            items["code"].append((no, m[2], excerpt))
+        line = INLINE_CODE_RE.sub(" ", line)
+        for m in MD_LINK_RE.finditer(line):
+            if m[2]:
+                items["url"].append((no, m[2], excerpt))
+        line = MD_LINK_RE.sub(r"\1", line)
+        for m in BARE_URL_RE.finditer(line):
+            items["url"].append((no, m[0].rstrip(".,;:!?"), excerpt))
+        line = BARE_URL_RE.sub(" ", line)
+        for m in CLI_FLAG_RE.finditer(line):
+            items["code"].append((no, m[0], excerpt))
+        line = CLI_FLAG_RE.sub(" ", line)
+        for m in QUOTE_SPAN_RE.finditer(line):
+            quote = (m[1] or m[2]).strip()
+            if quote:
+                items["quote"].append((no, quote, excerpt))
 
-        no_code = INLINE_CODE_RE.sub(" ", raw_line)
-        for m in CLI_FLAG_RE.finditer(no_code):
-            inline_code.append((no, m.group(0), excerpt))
-        no_code = CLI_FLAG_RE.sub(" ", no_code)
+        # Markdown step numbers can change when a list becomes prose.
+        numbers = re.sub(r"^\s*(?:>\s*)*\d+[.)]\s+", "", line)
+        numbers = SPACED_UNIT_RE.sub(lambda m: m[0].lstrip(), numbers)
+        for m in NUMBER_TOKEN_RE.finditer(numbers):
+            bound = (m["bound"] or "").lower()
+            if bound == "at most":
+                bound = "up to"
+            value = m["value"].replace("−", "-")
+            items["number"].append((no, f"{bound} {value}".strip(), excerpt))
 
-        for m in MD_LINK_RE.finditer(no_code):
-            target = m.group(2).strip()
-            if target:
-                urls.append((no, target, excerpt))
-        no_links = MD_LINK_RE.sub(r"\1", no_code)
-        for m in BARE_URL_RE.finditer(no_links):
-            target = m.group(0).rstrip(".,;:!?")
-            if target:
-                urls.append((no, target, excerpt))
-        clean = BARE_URL_RE.sub(" ", no_links)
+        # A stack such as "may possibly" conveys one uncertainty.
+        end = None
+        for m in HEDGE_RE.finditer(line):
+            if m[0] == "May" and re.search(r"\b(?:in|by|since|until|during|\d{1,2})\s+$",
+                                           line[max(0, m.start() - 10):m.start()], re.I):
+                continue
+            if end is None or line[end:m.start()].strip():
+                items["hedge"].append((no, m[0].lower(), excerpt))
+            end = m.end()
+    return items
 
-        for m in QUOTE_SPAN_RE.finditer(clean):
-            q = (m.group(1) or m.group(2) or "").strip()
-            if q:
-                quotes.append((no, q, excerpt))
 
-        # Strip leading Markdown list numbering ("1. ", "2) ") so re-formatting lists does not false-positive.
-        num_line = re.sub(r"^\s*(?:>\s*)*(?:\d+[.)])\s+", "", clean)
-        for m in NUMBER_TOKEN_RE.finditer(num_line):
-            numbers.append((no, m.group(0).lower(), excerpt))
+def _unmatched(items, other):
+    """Match each occurrence once, in any order."""
+    remaining = Counter(value for _, value, _ in other)
+    for no, value, excerpt in items:
+        if remaining[value]:
+            remaining[value] -= 1
+        else:
+            yield no, value, excerpt
 
-        for m in HEDGE_SOURCE_RE.finditer(clean):
-            hedges.append((no, m.group(0).lower(), excerpt))
-        for m in HEDGE_PRESERVED_RE.finditer(clean):
-            preserved_hedges.append(m.group(0).lower())
 
-    return {
-        "fenced": fenced,
-        "inline_code": inline_code,
-        "urls": urls,
-        "numbers": numbers,
-        "quotes": quotes,
-        "hedges": hedges,
-        "preserved_hedges": preserved_hedges,
+def _differences(source: dict, other: dict, *, added: bool) -> list[Finding]:
+    messages = {
+        "fenced": "fenced code block",
+        "code": "code `{}`",
+        "url": "URL or link target '{}'",
+        "number": "number '{}'",
+        "quote": 'quoted text "{}"',
     }
+    findings = []
+    for kind, label in messages.items():
+        rule = "fidelity-code" if kind == "fenced" else f"fidelity-{kind}"
+        for no, value, excerpt in _unmatched(source[kind], other[kind]):
+            item = label.format(value[:100])
+            change = "added in rewrite" if added else "from original missing or altered in rewrite"
+            findings.append(Finding(no, rule, f"{item} {change}", excerpt))
+
+    if not added:
+        # Match the same words first. Then allow a different qualifier, including "can".
+        lost = [x for x in _unmatched(source["hedge"], other["hedge"]) if x[1] != "can"]
+        replacements = sum(1 for _ in _unmatched(other["hedge"], source["hedge"]))
+        for no, hedge, excerpt in lost[replacements:]:
+            msg = f"possible loss of uncertainty ('{hedge}'). Check the strength of the claim"
+            findings.append(Finding(no, "fidelity-certainty", msg, excerpt))
+
+    return sorted(findings, key=lambda x: (x.line, x.rule))
 
 
-def compare_texts(original: str, rewrite: str) -> list[Finding]:
-    """Compare original and rewritten text for dropped code, URLs, numbers, quotes, or uncertainty."""
+def compare_texts(original: str, rewrite: str, *, check_additions: bool = False) -> list[Finding]:
+    """By default, report losses against original lines. Optionally identify both sides."""
     orig = _extract_fidelity_items(original)
     rew = _extract_fidelity_items(rewrite)
-    findings: list[Finding] = []
-
-    # 1. Fenced code blocks
-    rew_fenced = Counter(block for _, block in rew["fenced"] if block)
-    for line, block in orig["fenced"]:
-        if not block:
-            continue
-        if rew_fenced[block] > 0:
-            rew_fenced[block] -= 1
-        else:
-            first_line = block.splitlines()[0][:80]
-            findings.append(
-                Finding(line, "fidelity-code", "fenced code block from original missing or altered in rewrite", first_line)
-            )
-
-    # 2. Inline code spans
-    rew_inline = Counter(tok for _, tok, _ in rew["inline_code"])
-    for line, tok, excerpt in orig["inline_code"]:
-        if rew_inline[tok] > 0:
-            rew_inline[tok] -= 1
-        else:
-            findings.append(
-                Finding(line, "fidelity-code", f"code `{tok}` from original missing in rewrite", excerpt)
-            )
-
-    # 3. URLs and Markdown link targets
-    rew_urls = Counter(u for _, u, _ in rew["urls"])
-    for line, u, excerpt in orig["urls"]:
-        if rew_urls[u] > 0:
-            rew_urls[u] -= 1
-        else:
-            findings.append(
-                Finding(line, "fidelity-url", f"URL or link target '{u}' from original missing in rewrite", excerpt)
-            )
-
-    # 4. Numbers and quantifiers (for example, '40+' stays '40+', not '40' or '40-odd')
-    rew_nums = Counter(n for _, n, _ in rew["numbers"])
-    for line, n, excerpt in orig["numbers"]:
-        if rew_nums[n] > 0:
-            rew_nums[n] -= 1
-        else:
-            findings.append(
-                Finding(line, "fidelity-number", f"number '{n}' from original missing or altered in rewrite", excerpt)
-            )
-
-    # 5. Verbatim quoted strings
-    rew_quotes = Counter(q for _, q, _ in rew["quotes"])
-    for line, q, excerpt in orig["quotes"]:
-        if rew_quotes[q] > 0:
-            rew_quotes[q] -= 1
-        else:
-            findings.append(
-                Finding(line, "fidelity-quote", f"quoted text \"{q[:60]}\" from original missing or altered in rewrite", excerpt)
-            )
-
-    # 6. Certainty / uncertainty hedge preservation ('might fail' -> 'can fail' passes; 'fails' flags)
-    if orig["hedges"] and not rew["preserved_hedges"]:
-        first_line, _, first_excerpt = orig["hedges"][0]
-        sample = ", ".join(dict.fromkeys(h for _, h, _ in orig["hedges"][:3]))
-        findings.append(
-            Finding(
-                first_line,
-                "fidelity-certainty",
-                f"uncertainty hedge(s) ({sample}) from original dropped without 'can' or another qualifier in rewrite",
-                first_excerpt,
-            )
-        )
-
-    findings.sort(key=lambda x: (x.line, x.rule))
-    return findings
+    missing = _differences(orig, rew, added=False)
+    if not check_additions:
+        return missing
+    added = _differences(rew, orig, added=True)
+    return [
+        ComparisonFinding(f.line, f.rule, f.message, f.excerpt, side)
+        for side, findings in (("original", missing), ("rewrite", added))
+        for f in findings
+    ]
 
 
 def check(
@@ -649,6 +626,10 @@ def main(argv: list[str]) -> int:
         metavar=("ORIGINAL", "REWRITE"),
         help="compare original and rewritten files for dropped numbers, code, URLs, quotes, or uncertainty",
     )
+    ap.add_argument(
+        "--check-additions", action="store_true",
+        help="with --compare, also flag new numbers, code, URLs and quotes in the rewrite",
+    )
     args = ap.parse_args(argv)
 
     if args.list_rules:
@@ -663,6 +644,8 @@ def main(argv: list[str]) -> int:
     if args.max_findings < 0:
         ap.error("--max-findings must be a non-negative integer")
 
+    if args.check_additions and not args.compare:
+        ap.error("--check-additions requires --compare")
     if args.compare and args.files:
         ap.error("--compare cannot be combined with positional files")
     if not args.compare and not args.files:
@@ -684,7 +667,7 @@ def main(argv: list[str]) -> int:
         orig_text = read(orig_path)
         rew_text = read(rew_path)
         findings = [
-            x for x in compare_texts(orig_text, rew_text)
+            x for x in compare_texts(orig_text, rew_text, check_additions=args.check_additions)
             if (select is None or x.rule in select) and (ignore is None or x.rule not in ignore)
         ]
         orig_stats = summary(orig_text)
@@ -704,7 +687,8 @@ def main(argv: list[str]) -> int:
                 f"original {orig_stats['sentences']} sentences, rewrite {rew_stats['sentences']} sentences"
             )
             for x in findings:
-                print(f"  {x.line:>4}  {x.rule:<18} {x.message}")
+                location = f"{x.side}:{x.line}" if isinstance(x, ComparisonFinding) else f"{x.line:>4}"
+                print(f"  {location}  {x.rule:<18} {x.message}")
         return 1 if len(findings) > args.max_findings else 0
 
     total = 0

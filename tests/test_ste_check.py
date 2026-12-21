@@ -275,7 +275,7 @@ class TestSteCheckCompareFidelity(unittest.TestCase):
         findings = ste_check.compare_texts(original, rewrite)
         self.assertEqual([f.rule for f in findings], ["fidelity-number", "fidelity-number"])
         self.assertIn("30s", findings[0].message)
-        self.assertIn("8gb", findings[1].message)
+        self.assertIn("8GB", findings[1].message)
 
     def test_catches_dropped_cli_flag_in_prose(self) -> None:
         original = "Run the checker with --json to get a report.\n"
