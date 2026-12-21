@@ -3,6 +3,9 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +15,22 @@ from scripts import ste_check as checker
 
 
 class CompareTests(unittest.TestCase):
+    def test_utf8_pipes_with_a_non_utf8_system_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "rewrite.md")
+            path.write_text("A label.", encoding="utf-8")
+            original = 'The label reads "Правда" next to −4 °C.\n'
+            result = subprocess.run(
+                [sys.executable, checker.__file__, "--compare", "-", str(path)],
+                input=original.encode("utf-8"), capture_output=True,
+                env={**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"},
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, b"")
+            report = result.stdout.decode("utf-8")
+            self.assertIn("Правда", report)
+            self.assertIn("−4 °C", report)
+
     def test_numeric_changes(self):
         for before, after in (
             ("30seconds", "20seconds"),

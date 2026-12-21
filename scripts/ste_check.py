@@ -718,4 +718,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    # Treat pipes like input files even if Windows uses a legacy code page.
+    for stream in (sys.stdin, sys.stdout):
+        if stream is not None and not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1:]))
