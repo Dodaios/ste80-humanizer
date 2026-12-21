@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.2.0
+
+- The skill description now says when to use it. Thanks to @RugnarLodbrok for #9 and @mvanhorn for #10.
+- Use `--compare ORIGINAL REWRITE --check-additions` to flag new numbers, code, links and quotes. Each finding identifies the file and line. Without the new option, the report still lists only potential losses.
+- The checker now catches changed signs, units, limits such as "up to 60%" and short quotes. It recognizes identifiers such as `legacy_orders` with or without backticks.
+- The checker counts words with accents and curly apostrophes more accurately. It preserves section signs and handles unfinished Markdown faster. Thanks to @Rinn for the cases in #7.
+- Code examples inside longer fences no longer change which rules run on the rest of the document.
+- The command line reads and writes UTF-8 through pipes, including on Windows.
+- The examples now keep the original facts, uncertainty and advice. A new incident report exercise checks all three.
+- The Claude plugin includes the icon from @neoenox in #8.
+
 ## 4.1.0
 
 - `ste_check.py` has new flags: `--select` and `--ignore` run or skip named rules, `--list-rules` shows all rule names, and `--max-findings N` lets a run with N findings or fewer pass. Contributed by @mvanhorn in #5.

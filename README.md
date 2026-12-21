@@ -11,27 +11,29 @@ STE80 Humanizer makes AI-written text read like a careful person wrote it, witho
 1. **The humanizer method.** Remove the 26 tells from Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing), in the catalog of [blader/humanizer](https://github.com/blader/humanizer).
 2. **Karpathy's STE80 method.** Rebuild the sentences to be "80% of the way to ASD-STE100", the controlled English of aircraft maintenance manuals.
 
-**Before:**
-> Great question! Kubernetes liveness probes are a powerful mechanism that enables the kubelet to determine whether a container is healthy — and it's not just a health check, it's your first line of defense. When a probe fails, the container will be automatically restarted by the kubelet, ensuring that your application remains available. However, it's important to note that misconfigured probes could potentially cause cascading restarts, so parameters like `initialDelaySeconds` and `failureThreshold` should be carefully tuned.
->
-> Get this right, and your cluster heals itself.
+**Before**
 
-**After:**
-> A liveness probe tells the kubelet if a container is healthy. If the probe fails, the kubelet restarts the container. This keeps the application available.
+> Great question! In this Kubernetes deployment, the container is automatically restarted by the kubelet after 3 consecutive liveness probe failures — a limit set by `failureThreshold`. However, it's important to note that if `initialDelaySeconds` is too short, the kubelet could potentially restart the container before the app finishes startup.
 >
-> A bad probe can also cause many restarts. For example, a timeout that is too short makes healthy containers fail the probe. To prevent this, set `initialDelaySeconds` and `failureThreshold` to values that fit your application.
+> That's the real takeaway.
+
+**After**
+
+> In this Kubernetes deployment, the kubelet restarts the container after 3 liveness probe failures in a row. The `failureThreshold` field sets this limit.
+>
+> If `initialDelaySeconds` is too short, the kubelet can restart the container before the app finishes startup.
 
 The goal is text that people read easily. Getting past AI detectors is not a goal.
 
 ## Why two passes
 
-Most humanizers only remove phrases. The text loses "Great question!" and "seamless", but it keeps long sentences that carry three ideas, hide the actor and stack hedges. It still reads like AI. You can see it in the worked example in [SKILL.md](SKILL.md):
+Deleting "Great question!" leaves a long, passive sentence. The [worked example](references/worked-example.md) shows how the two passes change it.
 
 | Step | What is left |
 |---|---|
-| Original | Chatbot opener, dash, "not just X", "-ing" rider, "however", "could potentially", dramatic closer |
-| After Pass 1 (tells) | "...the container will be automatically restarted by the kubelet, which keeps your application available. Misconfigured probes can cause cascading restarts, so parameters ... should be carefully tuned." Clean words, but heavy sentences. |
-| After Pass 2 (STE80) | Short sentences, one idea each, active voice, the instruction apart from the description. |
+| Original | Chatbot greeting, dash, "however", "could potentially", dramatic closer |
+| After Pass 1 | The filler is gone. The first sentence still says "the container is automatically restarted by the kubelet". |
+| After Pass 2 | The kubelet acts. A separate sentence names the field that sets the limit. The risk of an early restart remains a possibility. |
 
 ## The method: what Karpathy said
 
@@ -107,7 +109,7 @@ Without `--global`, the skill goes into the current project only. The [skills CL
 
 ### Claude.ai and Claude Desktop
 
-Download this repo as a ZIP (Code → Download ZIP). Upload it in Settings → Capabilities → Skills.
+Download the skill ZIP from the [latest release](https://github.com/Dodaios/ste80-humanizer/releases/latest). Upload it in Settings → Capabilities → Skills.
 
 ## Usage
 
@@ -135,44 +137,44 @@ Does this email sound like AI? Just tell me, don't rewrite it.
 
 **Match your voice.** Add a sample of your own writing. The skill then matches your sentence length, words and punctuation.
 
-**Fidelity first.** The skill keeps every fact, keeps "may" as "may", keeps "40+" as "40+", adds nothing and flags contradictions in the source. In our tests, this was the clearest difference from a plain prompt (see Tests).
+**Check the meaning.** The skill checks each source fact against the rewrite, then looks for support for each new sentence. "40+" stays "40+". An estimate stays an estimate. A recommendation stays optional. Ask for "only the rewrite" to skip the edit report.
 
 ## Pass 1: the 26 AI tells
 
 | # | Tell | Before | After |
 |---|---|---|---|
 | **A. Staging instead of stating** ||||
-| 1 | **Not X but Y** | It's not just a faster build tool, it's a new way to think. | The build tool caches each step. |
-| 2 | **One-line closers** | ...No cold starts. No excuses. That's the power of the edge. | Latency dropped to 40 ms. |
-| 3 | **Sayings that sound deep** | At its core, observability is the language of trust. | Shared dashboards show both teams the same data. |
-| 4 | **Staged run-up** | Let's dive in. Here's what you need to know. | The API allows 100 requests per minute. |
-| 5 | **Arguing with no one** | To be clear, I'm not saying microservices are bad... | We split the billing service out first. |
+| 1 | **Not X but Y** | The build tool doesn't just cache each step. It also skips steps whose inputs have not changed. | The build tool caches each step and skips steps whose inputs have not changed. |
+| 2 | **One-line closers** | Latency dropped to 40 ms. That's the real win. | Latency dropped to 40 ms. |
+| 3 | **Sayings that sound deep** | At its core, trust is a shared dashboard. Both teams see the same data. | Both teams see the same data. |
+| 4 | **Staged run-up** | Let's dive in. The API allows 100 requests per minute. | The API allows 100 requests per minute. |
+| 5 | **Arguing with no one** | To be clear, I'm not against microservices. We split the billing service first. | We split the billing service first. |
 | **B. Rhythm by rule** ||||
-| 6 | **Forced triads** | fast, intuitive, and powerful | loads in under a second |
-| 7 | **Repeated openings** (*weak alone*) | It reads... It checks... It starts... | It reads the config and checks the schema. |
+| 6 | **Forced triads** | The dashboard lists open alerts for review, inspection, and examination. | The dashboard lists open alerts for review. |
+| 7 | **Repeated openings** (*weak alone*) | It reads the config. It checks the schema. It starts the server. | It reads the config and checks the schema. Then it starts the server. |
 | 8 | **Dashes everywhere** | The migration — which took six weeks — is done. | The migration took six weeks and is done. |
-| 9 | **Stacked qualifiers** (*weak alone*) | could potentially possibly cause | can break |
+| 9 | **Stacked qualifiers** (*weak alone*) | This could potentially cause errors. | This can cause errors. |
 | 10 | **Hyphenated pairs** (*weak alone*) | The API is well-documented. | The API is well documented. |
 | 11 | **Passive, missing subjects** (*weak alone*) | No account needed. | You do not need an account. |
 | **C. Inflation and borrowed authority** ||||
-| 12 | **Overused AI words** | leverages a robust caching layer, showcasing... | caches API responses on the device |
-| 13 | **Inflated significance** | marks a pivotal moment in the project's journey | adds a CLI and drops Node 16 |
-| 14 | **Vague association** | The outage was linked to the DNS change. | The DNS change caused the outage. |
+| 12 | **Overused AI words** | The SDK leverages a robust cache for API responses on the device. | The SDK caches API responses on the device. |
+| 13 | **Inflated significance** | Version 2.0 adds a CLI and drops support for Node 16, marking a pivotal moment in the project's journey. | Version 2.0 adds a CLI and drops support for Node 16. |
+| 14 | **Vague association** | The report says the outage was linked to the DNS change. | The report links the outage to the DNS change. |
 | 15 | **Shallow -ing riders** | ..., highlighting its commitment to accessibility | (cut) |
-| 16 | **Sales language** | our groundbreaking, world-class editor | The editor runs inside VS Code. |
-| 17 | **Borrowed authority** | Experts agree... featured in TechCrunch, Wired... | It was on the front page of Hacker News in May. |
-| 18 | **Avoiding is / has** | serves as the central hub and boasts 40 options | holds the settings. It has 40 options. |
+| 16 | **Sales language** | Our groundbreaking editor runs in VS Code. | The editor runs in VS Code. |
+| 17 | **Borrowed authority** | Experts agree, the maintainers say in their notes, that Rust will shape the field. | The maintainers say in their notes that experts expect Rust to shape the field. |
+| 18 | **Avoiding is / has** | The settings page serves as the central hub and boasts 40 options. | The main settings page has 40 options. |
 | **D. Formatting by rule** ||||
-| 19 | **Bold as decoration** | **Performance:** Performance has been improved. | The release makes pages load faster. |
-| 20 | **Decorative headings** | ## 🚀 Getting Started With The CLI → | ## Install the CLI |
+| 19 | **Bold as decoration** | **Performance:** Pages now load faster. | Pages now load faster. |
+| 20 | **Decorative headings** | ## 🚀 Installing The CLI → | ## Install the CLI |
 | 21 | **Curly quotes** (*weak alone*) | “true” | "true" |
 | **E. Leftovers from the chat and the draft** ||||
 | 22 | **Chatbot residue** | Great question! ... I hope this helps! | (cut the wrapper) |
-| 23 | **Knowledge-limit hedges** | While details are limited, it was likely created around 2015. | The sources do not say. |
+| 23 | **Knowledge-limit hedges** | As of my last update, the library likely dates to around 2015. | The library likely dates to around 2015. |
 | 24 | **Heading repeated** | ## Security / Security is important. | (cut the line) |
-| 25 | **Writing about the document** | This function was added to replace the old approach... | This function looks up users in a hash map. |
+| 25 | **Writing about the document** | This section explains how the function looks up users in a hash map. | The function looks up users in a hash map. |
 | **F. Writing for the wrong reader** ||||
-| 26 | **Re-explaining what the reader knows** | A reply that walks through the whole diagnosis first | Agreed. I'll switch the job to UTC. |
+| 26 | **Re-explaining what the reader knows** | As you said, the job fails on the first of the month. I think we should switch to UTC. | I recommend that we switch to UTC. |
 
 ## Pass 2: the 15 STE80 rules
 
@@ -186,7 +188,7 @@ Does this email sound like AI? Just tell me, don't rewrite it.
 | S6 | Active voice | Same |
 | S7 | Simple tenses only | Same |
 | S8 | Verbs, not nouns, no "-ing" chains | Strict: "check" and "test" are nouns |
-| S9 | Honest modals: can, must, will | 80% keeps "may" and "should" for real doubt |
+| S9 | Keep the strength of the claim | 80% keeps "may" and "should" for uncertainty or advice. Strict uses "We recommend" for advice. |
 | S10 | Plain words, one meaning each, no phrasal verbs | 80% keeps natural words |
 | S11 | One term per thing | Same |
 | S12 | No noun stacks over three words | Same |
@@ -208,12 +210,21 @@ python scripts/ste_check.py --select not-x-but-y,chatbot docs/guide.md
 python scripts/ste_check.py --max-findings 5 docs/guide.md
 python scripts/ste_check.py --list-rules
 python scripts/ste_check.py --compare draft.md rewritten.md
+python scripts/ste_check.py --compare draft.md rewritten.md --check-additions
 cat draft.txt | python scripts/ste_check.py -
 ```
 
+Use UTF-8 for files and pipes. Pass `-` to read one file from standard input.
+
 `--select` runs only the named rules. `--ignore` skips them. `--list-rules` shows all rule names. `--max-findings N` exits with 0 if there are N findings or fewer. Use it to adopt the checker on old docs in CI and lower N over time.
 
-`--compare ORIGINAL REWRITE` checks the fidelity of a rewrite. It lists numbers, inline code, CLI flags, code blocks, URLs, quoted text and hedges such as "might" that are in the original but not in the rewrite. It does not check meaning, so read the rewrite too.
+`--compare ORIGINAL REWRITE` looks for numbers, code, CLI flags, link targets, quotes and qualifiers that the rewrite lost. It treats `50 ms` and `50ms` alike. It flags a change from `50 ms` to `50 s` or from "up to 60%" to "60%".
+
+Add `--check-additions` to find new numbers, code, URLs and quotes too. For example, if the rewrite adds "Tests took 20 ms" on line 4, the report marks `rewrite:4`. A replacement can give two findings, one for each file. With this option, `--json` includes a `side` field (`original` or `rewrite`) on each finding.
+
+The checker recognizes fenced and inline code. It also recognizes long flags such as `--dry-run` and identifiers such as `legacy_orders` in plain text. Adding backticks around either one preserves the value.
+
+The checker compares occurrences across each file. It cannot tell who did what, detect every change in certainty or prove that a new claim is true. Read both versions.
 
 To silence findings on an intentional quote or example, add an HTML comment. Without rule names, the comment silences all rules. The checker ignores these comments in code blocks and inline code. An unknown rule name in a comment gives a `directive` finding.
 
@@ -232,9 +243,9 @@ It is a heuristic, not an AI detector and not a compliance checker.
 
 `tests/` has unit tests for the checker. Run them with `python -m unittest discover -s tests`.
 
-`evals/` has four cases in the `claude plugin eval` format: a README rewrite, an explanation from scratch, a strict runbook and a casual LinkedIn post that does not mention STE. Run them with `claude plugin eval . --allow-tools Write,Edit,Bash`.
+`evals/` has five cases for `claude plugin eval`. They cover a README rewrite, a new explanation, a strict runbook, a casual post and an incident report. To run them locally, use `claude plugin eval . --no-publish --allow-tools Write Edit Bash`.
 
-What we saw: when the prompt names ASD-STE100, the base model already gets the style mostly right. The skill made the difference in fidelity. In the LinkedIn rewrite, the run without the skill invented a quote and changed "40+ customers" to "40-odd". The run with the skill kept every fact. In the README rewrite, it kept "you may need to" and flagged a contradiction in the source. These are small tests, so treat them as a hint, not proof.
+In earlier trials, the base model often got the style right when the prompt named ASD-STE100. In the casual post, it invented a quote and changed "40+ customers" to "40-odd". The run with the skill kept the number. In the README rewrite, it kept "you may need to" and flagged a contradiction. These small tests give examples of what to check in your own text.
 
 ## Limits
 

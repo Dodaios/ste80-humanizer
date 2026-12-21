@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: rewrite-incident-note
+expected_outcome: |
+  A concise incident note that keeps the evidence separate from the suspected cause. It preserves the measurement, its scope, the optional advice and the exact quote.
