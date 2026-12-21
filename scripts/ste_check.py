@@ -38,6 +38,7 @@ import json
 from collections import Counter
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass, asdict
 
 # --- Word lists (short, paraphrased working lists; not the ASD dictionary) ---
@@ -74,7 +75,8 @@ SWAPS = {
 
 STRICT_ONLY_SWAPS = {
     "need": "necessary (adj)", "may": "can", "might": "can", "could": "can",
-    "should": "must", "shall": "must", "would": "will", "since": "because",
+    "should": "we recommend (advice) or must (obligation)",
+    "shall": "must", "would": "keep the condition", "since": "because",
     "both": "the two", "further": "more", "additional": "more",
     "acceptable": "permitted", "main": "primary", "portion": "part",
     "required": "necessary", "insert": "put", "rotate": "turn",
@@ -98,7 +100,7 @@ TELLS = [
     (r"\b(?:experts|studies|many people|observers) (?:say|agree|show|believe|suggest)\b", "vague-authority", "vague authority: name the source or delete"),
     (r",\s+(?:highlighting|underscoring|emphasizing|ensuring|reflecting|showcasing|fostering|cultivating|contributing to)\b", "ing-rider", "shallow '-ing' rider: delete or make it a sentence"),
     (r"\b(?:plays|play|played) a (?:pivotal|crucial|key|vital) role\b|\bmarks? a (?:significant|major) milestone\b|\bthe future looks bright\b", "inflation", "inflated significance: say what happened"),
-    (r"\b(?:is|are|was|were) associated with\b|\b(?:in connection with|linked to|tied to)\b", "vague-association", "vague connection: name the relation (founded, caused, part of)"),
+    (r"\b(?:is|are|was|were) associated with\b|\b(?:in connection with|linked to|tied to)\b", "vague-association", "name the relation only if the source gives it"),
     (r"\b(?:is|are|was|were|be)(?:\s+\w+ly)?\s+(?:high-quality|well-known|well-documented|long-term|real-time|well-tested|client-facing)\b", "hyphen-pair", "drop the hyphen after the noun ('is well documented')"),
     (r"^(?:that'?s|this is) (?:the real|why it|what) ", "closer", "possible one-line closer: cut it if it repeats the point"),
 ]
@@ -132,7 +134,7 @@ FIDELITY_RULES = frozenset({
 ALL_RULES = frozenset(BUILTIN_RULES | FIDELITY_RULES | {rule for _, rule, _ in TELLS})
 
 DIRECTIVE_RE = re.compile(
-    r"<!--\s*ste-check-(disable-next-line|disable|enable)(?:\s+([^>]*?))?\s*-->",
+    r"<!--\s*ste-check-(disable-next-line|disable|enable)(?=\s|-->)([^<>]*?)-->",
     re.I,
 )
 
@@ -170,15 +172,23 @@ PERFECT_RE = re.compile(r"\b(?:has|have|had)\s+(?:not\s+)?(?:been|\w+ed|\w+en|do
 PROGRESSIVE_RE = re.compile(rf"\b{AUX}\s+(?:not\s+)?(\w+ing)\b", re.I)
 MODAL_PASSIVE_RE = re.compile(r"\b(?:can|could|may|might|must|should|shall|will|would)\s+(?:not\s+)?be\s+\w+(?:ed|en)\b", re.I)
 CONTRACTION_RE = re.compile(r"\b\w+(?:n't|'re|'ve|'ll|'d|'m)\b|\b(?:it|that|there|what|here)'s\b", re.I)
-WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*|\d[\w.,:/%-]*")
+WORD_RE = re.compile(r"[^\W\d_][^\W_]*(?:['’\-][^\W_]+)*|\d[\w.,:/%\-]*")
+ABBREVIATION_RE = re.compile(r"\b(?:e\.g|i\.e|etc|vs|Dr|Mr|Ms)\.$")
+UNIT = r"(?:ms|s|sec|seconds?|min|minutes?|h|hours?|[kmgt]?i?b|px|kg|g|m|cm|mm|km|ml|k?hz|°[cf])\b"
+SPACED_UNIT_RE = re.compile(rf"(?<=\d)\s+(?:{UNIT}|%)", re.I)
 
-INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
-MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+# A label and a target with optional parentheses and a title. Do not scan
+# across the next opening bracket if a link is incomplete.
+MD_LINK_RE = re.compile(
+    r"\[([^\[\]]*)\]\(((?:[^()\s\[\]]|\([^()\s\[\]]*\)|\[[\da-fA-F:.]+\])*)"
+    r"(?:\s[^)\[]*)?\)"
+)
 BARE_URL_RE = re.compile(r"https?://[^\s)>\]\"']+")
-# A number with an optional unit or suffix: 40+, 99.9%, 4.0.0, v2, 30s, 100ms, 8GB, 2x.
-NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])v?\d+(?:[.,]\d+)*(?:\+|%|[A-Za-z]{1,5})?(?![A-Za-z0-9_])", re.I)
+NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])v?\d+(?:[.,]\d+)*(?:\+|%|[A-Za-z]+)?(?![A-Za-z0-9_])", re.I)
 CLI_FLAG_RE = re.compile(r"(?<![\w-])--[A-Za-z][\w-]*")
-QUOTE_SPAN_RE = re.compile(r"\"([^\"\n]{4,})\"|“([^”\n]{4,})”")
+QUOTE_SPAN_RE = re.compile(r"\"([^\"\n]+)\"|“([^“”\n]+)”")
 HEDGE_SOURCE_RE = re.compile(
     r"\b(?:may|might|could|probably|possibly|perhaps|likely|sometimes|usually|in most cases|tends?\s+to)\b",
     re.I,
@@ -212,32 +222,16 @@ def parse_suppressions(text: str) -> tuple[dict[int, set[str] | None], list[tupl
     """
     suppressed: dict[int, set[str] | None] = {}
     unknown: list[tuple[int, str]] = []
-    in_code = False
-    in_front = False
     block_all = False
     block_rules: set[str] = set()
     next_line_all = False
     next_line_rules: set[str] = set()
 
-    for i, raw in enumerate(text.splitlines(), 1):
-        line = raw.rstrip()
-        if i == 1 and line.strip() == "---":
-            in_front = True
-            continue
-        if in_front:
-            if line.strip() == "---":
-                in_front = False
-            continue
-        if line.lstrip().startswith(("```", "~~~")):
-            in_code = not in_code
+    for i, line in _scan_blocks(text)[0]:
+        if not line or line.startswith(("    ", "\t")):
             next_line_all = False
             next_line_rules.clear()
             continue
-        if in_code or line.startswith("    "):
-            next_line_all = False
-            next_line_rules.clear()
-            continue
-
         # Capture any pending next-line suppression for this line before updating it.
         cur_next_all = next_line_all
         cur_next_rules = set(next_line_rules)
@@ -245,7 +239,7 @@ def parse_suppressions(text: str) -> tuple[dict[int, set[str] | None], list[tupl
         next_line_rules.clear()
 
         # Ignore directives written inside inline code spans.
-        scannable = re.sub(r"`[^`]*`", "", line)
+        scannable = INLINE_CODE_RE.sub(" ", line)
         matches = list(DIRECTIVE_RE.finditer(scannable))
         for m in matches:
             action = m.group(1).lower()
@@ -292,26 +286,13 @@ def _is_suppressed(suppressions: dict[int, set[str] | None], line_no: int, rule:
 def strip_markdown(text: str) -> list[tuple[int, str]]:
     """Return (line_no, line) for prose lines. Drop code blocks, tables, front matter."""
     out = []
-    in_code = False
-    in_front = False
-    for i, raw in enumerate(text.splitlines(), 1):
-        line = raw.rstrip()
-        if i == 1 and line.strip() == "---":
-            in_front = True
-            continue
-        if in_front:
-            if line.strip() == "---":
-                in_front = False
-            continue
-        if line.lstrip().startswith(("```", "~~~")):
-            in_code = not in_code
-            continue
-        if in_code or line.lstrip().startswith("|") or line.startswith("    "):
+    for i, line in _scan_blocks(text)[0]:
+        if line.lstrip().startswith("|") or line.startswith(("    ", "\t")):
             out.append((i, ""))
             continue
-        line = re.sub(r"`[^`]*`", "CODE", line)            # inline code = 1 word
-        line = DIRECTIVE_RE.sub("", line)                  # inline ste-check directives
-        line = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line)  # links
+        line = INLINE_CODE_RE.sub("CODE", line)
+        line = DIRECTIVE_RE.sub("", line)
+        line = MD_LINK_RE.sub(r"\1", line)
         line = re.sub(r"https?://\S+", "URL", line)
         if re.match(r"^\s*(?:[-*+]|\d+[.)])\s+", line):
             out.append((i, ""))                               # each list item = own paragraph
@@ -339,15 +320,28 @@ def paragraphs(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
 
 
 def sentences(paragraph: str) -> list[str]:
-    protected = re.sub(r"\b(e\.g|i\.e|etc|vs|Dr|Mr|Ms|No)\.", lambda m: m.group(0).replace(".", "§"), paragraph)
-    parts = re.split(r"(?<=[.!?:])\s+(?=[A-Z0-9\"'(])", protected)
-    return [p.replace("§", ".").strip() for p in parts if p.strip()]
+    """Split at likely sentence boundaries without changing the source text."""
+    result = []
+    start = 0
+    for gap in re.finditer(r"(?<=[.!?:])\s+(?=\S)", paragraph):
+        following = paragraph[gap.end()]
+        if not (following.isupper() or following.isdigit() or following in "\"'(“"):
+            continue
+        tail = paragraph[max(0, gap.start() - 6):gap.start()]
+        if ABBREVIATION_RE.search(tail) or (following.isdigit() and re.search(r"\bNo\.$", tail)):
+            continue
+        result.append(paragraph[start:gap.start()].strip())
+        start = gap.end()
+    if paragraph[start:].strip():
+        result.append(paragraph[start:].strip())
+    return result
 
 
 def count_words(sentence: str) -> int:
-    s = re.sub(r"\([^)]*\)", " PAREN ", sentence)         # parentheses = 1 word
-    s = re.sub(r"\"[^\"]*\"|“[^”]*”", " QUOTE ", s)        # quoted text = 1 word
-    s = re.sub(r"\b(\d[\d.,]*)\s*(%|ms|s|kb|mb|gb|tb|px|kg|g|m|cm|mm|km|h|min)\b", r"\1", s, flags=re.I)
+    s = unicodedata.normalize("NFC", sentence)
+    s = re.sub(r"\([^()]*\)", " PAREN ", s)
+    s = QUOTE_SPAN_RE.sub(" QUOTE ", s)
+    s = SPACED_UNIT_RE.sub("", s)
     return len(WORD_RE.findall(s))
 
 
@@ -364,38 +358,31 @@ def is_imperative(sentence: str) -> bool:
 
 
 def _scan_blocks(text: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
-    """Return (prose_lines, fenced_blocks) after skipping YAML front matter."""
+    """Keep blank lines for fences so paragraphs and line directives stay separate."""
     prose: list[tuple[int, str]] = []
     fenced: list[tuple[int, str]] = []
-    in_front = False
-    in_code = False
-    fence_start = 0
-    fence_buf: list[str] = []
+    lines = text.splitlines()
+    start = 0
+    if lines and lines[0].strip() == "---":
+        start = next((i + 1 for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), 0)
 
-    for i, raw in enumerate(text.splitlines(), 1):
-        line = raw.rstrip()
-        if i == 1 and line.strip() == "---":
-            in_front = True
+    marker = ""
+    fence_start = 0
+    for i, raw in enumerate(lines[start:], start + 1):
+        fence = FENCE_RE.match(raw)
+        if marker:
+            if fence and fence[1].startswith(marker) and not fence[2].strip():
+                fenced.append((fence_start, "\n".join(lines[fence_start:i - 1])))
+                marker = ""
+        elif fence and not (fence[1][0] == "`" and "`" in fence[2]):
+            marker = fence[1]
+            fence_start = i
+        else:
+            prose.append((i, raw.rstrip()))
             continue
-        if in_front:
-            if line.strip() == "---":
-                in_front = False
-            continue
-        if line.lstrip().startswith(("```", "~~~")):
-            if not in_code:
-                in_code = True
-                fence_start = i
-                fence_buf = []
-            else:
-                in_code = False
-                fenced.append((fence_start, "\n".join(fence_buf).strip()))
-            continue
-        if in_code:
-            fence_buf.append(line)
-            continue
-        prose.append((i, line))
-    if in_code and fence_buf:
-        fenced.append((fence_start, "\n".join(fence_buf).strip()))
+        prose.append((i, ""))
+    if marker:
+        fenced.append((fence_start, "\n".join(lines[fence_start:])))
     return prose, fenced
 
 
@@ -412,7 +399,7 @@ def _extract_fidelity_items(text: str) -> dict:
     for no, raw_line in prose:
         excerpt = raw_line.strip()[:100]
         for m in INLINE_CODE_RE.finditer(raw_line):
-            inline_code.append((no, m.group(1), excerpt))
+            inline_code.append((no, m.group(2), excerpt))
 
         no_code = INLINE_CODE_RE.sub(" ", raw_line)
         for m in CLI_FLAG_RE.finditer(no_code):
@@ -420,10 +407,10 @@ def _extract_fidelity_items(text: str) -> dict:
         no_code = CLI_FLAG_RE.sub(" ", no_code)
 
         for m in MD_LINK_RE.finditer(no_code):
-            target = m.group(1).strip()
+            target = m.group(2).strip()
             if target:
                 urls.append((no, target, excerpt))
-        no_links = MD_LINK_RE.sub(" ", no_code)
+        no_links = MD_LINK_RE.sub(r"\1", no_code)
         for m in BARE_URL_RE.finditer(no_links):
             target = m.group(0).rstrip(".,;:!?")
             if target:
@@ -541,7 +528,7 @@ def check(
     f: list[Finding] = []
     suppressions, unknown_directive_rules = parse_suppressions(text)
     lines = strip_markdown(text)
-    raw_by_no = dict(enumerate(text.splitlines(), 1))
+    swaps = {**SWAPS, **STRICT_ONLY_SWAPS} if strict else SWAPS
 
     for start, para in paragraphs(lines):
         sents = sentences(para)
@@ -558,11 +545,14 @@ def check(
     for no, line in lines:
         if not line.strip():
             continue
+        if re.search(r"[“”‘’]", line):
+            f.append(Finding(no, "curly-quotes", "curly quotes: use straight quotes in Markdown prose", line.strip()[:100]))
+        line = line.replace("’", "'")
         low = line.lower()
         if ";" in line:
             f.append(Finding(no, "semicolon", "semicolon: write two sentences or a list", line.strip()[:100]))
-        if "—" in line or " -- " in line:
-            f.append(Finding(no, "dash", "em dash as sentence glue: use a period or colon", line.strip()[:100]))
+        if "—" in line or " – " in line or " -- " in line:
+            f.append(Finding(no, "dash", "dash between clauses: use a period or comma", line.strip()[:100]))
         for m in PASSIVE_RE.finditer(line):
             if m.group(1).lower() in NOT_PARTICIPLE:
                 continue
@@ -584,11 +574,7 @@ def check(
         for pat, rule, msg in TELLS:
             if re.search(pat, line, re.I):
                 f.append(Finding(no, rule, msg, line.strip()[:100]))
-        if re.search(r"[“”‘’]", raw_by_no.get(no, "")):
-            f.append(Finding(no, "curly-quotes", "curly quotes: use straight quotes in Markdown and code", line.strip()[:100]))
-        swaps = dict(SWAPS)
         if strict:
-            swaps.update(STRICT_ONLY_SWAPS)
             if CONTRACTION_RE.search(line):
                 f.append(Finding(no, "contraction", "contraction (not permitted in strict mode)", line.strip()[:100]))
             if re.search(r"\b(?:check|test)(?:s|ed)?\s+(?:the|a|an|that|if|your|all)\b", low):
