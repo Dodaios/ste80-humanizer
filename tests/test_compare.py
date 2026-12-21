@@ -84,6 +84,24 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(checker.compare_texts("It ran on 2 May.", "On May 2 it ran."), [])
         self.assertEqual(checker.compare_texts("It ran in May.", "In May it ran."), [])
 
+    def test_identifier_formatting_and_renames(self):
+        source = "Read legacy_orders and CACHE_TTL."
+        formatted = "Read `legacy_orders` and `CACHE_TTL`."
+        self.assertEqual(checker.compare_texts(source, formatted, check_additions=True), [])
+        self.assertEqual(checker.compare_texts(formatted, source, check_additions=True), [])
+        renamed = formatted.replace("legacy_orders", "new_orders")
+        hits = checker.compare_texts(source, renamed, check_additions=True)
+        self.assertEqual([(h.side, h.rule) for h in hits],
+                         [("original", "fidelity-code"), ("rewrite", "fidelity-code")])
+        self.assertIn("legacy_orders", hits[0].message)
+        self.assertIn("new_orders", hits[1].message)
+        self.assertEqual(checker.compare_texts("Use __emphasis__ here.", "Use emphasis here."), [])
+
+    def test_finding_shows_measure_as_written(self):
+        hits = checker.compare_texts("Use 50 ms.", "Use 50 s.", check_additions=True)
+        self.assertIn("50 ms", hits[0].message)
+        self.assertIn("50 s", hits[1].message)
+
     def test_url_format_change_and_flags_in_link_target(self):
         url = "https://example.org/a_(b)/--help"
         self.assertEqual(checker.compare_texts(f"Read {url}.", f"Read [this]({url}).",

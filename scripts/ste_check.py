@@ -189,11 +189,12 @@ MD_LINK_RE = re.compile(
 BARE_URL_RE = re.compile(r"""https?://(?:[^\s()>\]"'“”]|\([^\s()]*\))+""")
 # Signs belong to standalone values, but a hyphen in 10-15 is a separator.
 NUMBER_TOKEN_RE = re.compile(
-    r"(?<!\w)(?:(?P<bound>up to|at most|at least|more than|less than)\s+)?"
-    r"(?P<value>\d{4}-\d{2}-\d{2}|[+\-−]?v?\d+(?:[.,x×]\d+)*(?:\+|%|°[cf]|[A-Za-z]+)?)(?!\w)",
+    r"(?<!\w)(?:(?:up to|at most|at least|more than|less than)\s+)?"
+    r"(?:\d{4}-\d{2}-\d{2}|[+\-−]?v?\d+(?:[.,x×]\d+)*"
+    rf"(?:\+|%|°[cf]|[A-Za-z]+|\s+(?:{UNIT}|%))?)(?!\w)",
     re.I,
 )
-CLI_FLAG_RE = re.compile(r"(?<![\w-])--[A-Za-z][\w-]*")
+PROSE_CODE_RE = re.compile(r"(?<![\w-])(?:--[A-Za-z][\w-]*|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b)")
 QUOTE_SPAN_RE = re.compile(r"\"([^\"\n]+)\"|“([^“”\n]+)”")
 HEDGE_RE = re.compile(
     r"\b(?:may(?!\s+\d)|might|could|can|probably|possibly|perhaps|likely|sometimes|usually|in most cases|tends?\s+to)\b",
@@ -414,9 +415,9 @@ def _extract_fidelity_items(text: str) -> dict[str, list[tuple[int, str, str]]]:
         for m in BARE_URL_RE.finditer(line):
             items["url"].append((no, m[0].rstrip(".,;:!?"), excerpt))
         line = BARE_URL_RE.sub(" ", line)
-        for m in CLI_FLAG_RE.finditer(line):
+        for m in PROSE_CODE_RE.finditer(line):
             items["code"].append((no, m[0], excerpt))
-        line = CLI_FLAG_RE.sub(" ", line)
+        line = PROSE_CODE_RE.sub(" ", line)
         for m in QUOTE_SPAN_RE.finditer(line):
             quote = (m[1] or m[2]).strip()
             if quote:
@@ -424,13 +425,8 @@ def _extract_fidelity_items(text: str) -> dict[str, list[tuple[int, str, str]]]:
 
         # Markdown step numbers can change when a list becomes prose.
         numbers = re.sub(r"^\s*(?:>\s*)*\d+[.)]\s+", "", line)
-        numbers = SPACED_UNIT_RE.sub(lambda m: m[0].lstrip(), numbers)
         for m in NUMBER_TOKEN_RE.finditer(numbers):
-            bound = (m["bound"] or "").lower()
-            if bound == "at most":
-                bound = "up to"
-            value = m["value"].replace("−", "-")
-            items["number"].append((no, f"{bound} {value}".strip(), excerpt))
+            items["number"].append((no, m[0], excerpt))
 
         # A stack such as "may possibly" conveys one uncertainty.
         end = None
@@ -444,12 +440,22 @@ def _extract_fidelity_items(text: str) -> dict[str, list[tuple[int, str, str]]]:
     return items
 
 
-def _unmatched(items, other):
-    """Match each occurrence once, in any order."""
-    remaining = Counter(value for _, value, _ in other)
+def _number_key(value: str) -> str:
+    """Ignore unit spacing while preserving unit case, signs and bounds."""
+    value = value.replace("−", "-")
+    value = re.sub(r"^([a-z]+ [a-z]+)\s+", lambda m: m[1].lower() + " ", value, flags=re.I)
+    if value.startswith("at most "):
+        value = "up to " + value[len("at most "):]
+    return SPACED_UNIT_RE.sub(lambda m: m[0].lstrip(), value)
+
+
+def _unmatched(items, other, key=str):
+    """Match each occurrence once, in any order. Report the exact source text."""
+    remaining = Counter(key(value) for _, value, _ in other)
     for no, value, excerpt in items:
-        if remaining[value]:
-            remaining[value] -= 1
+        token = key(value)
+        if remaining[token]:
+            remaining[token] -= 1
         else:
             yield no, value, excerpt
 
@@ -465,7 +471,8 @@ def _differences(source: dict, other: dict, *, added: bool) -> list[Finding]:
     findings = []
     for kind, label in messages.items():
         rule = "fidelity-code" if kind == "fenced" else f"fidelity-{kind}"
-        for no, value, excerpt in _unmatched(source[kind], other[kind]):
+        key = _number_key if kind == "number" else str
+        for no, value, excerpt in _unmatched(source[kind], other[kind], key):
             item = label.format(value[:100])
             change = "added in rewrite" if added else "from original missing or altered in rewrite"
             findings.append(Finding(no, rule, f"{item} {change}", excerpt))
