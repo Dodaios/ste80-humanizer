@@ -3,7 +3,7 @@ name: ste80-humanizer
 description: Use this skill when the user asks to humanize AI-generated text or make a draft clearer, simpler, or less robotic. Also use it when the user asks for writing in Simplified Technical English (STE or ASD-STE100) style.
 license: MIT
 metadata:
-  version: "4.1.0"
+  version: "4.2.0"
   author: "Dodaios"
 ---
 

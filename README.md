@@ -109,7 +109,7 @@ Without `--global`, the skill goes into the current project only. The [skills CL
 
 ### Claude.ai and Claude Desktop
 
-Download this repo as a ZIP (Code → Download ZIP). Upload it in Settings → Capabilities → Skills.
+Download the skill ZIP from the [latest release](https://github.com/Dodaios/ste80-humanizer/releases/latest). Upload it in Settings → Capabilities → Skills.
 
 ## Usage
 
@@ -213,6 +213,8 @@ python scripts/ste_check.py --compare draft.md rewritten.md
 python scripts/ste_check.py --compare draft.md rewritten.md --check-additions
 cat draft.txt | python scripts/ste_check.py -
 ```
+
+Use UTF-8 for files and pipes. Pass `-` to read one file from standard input.
 
 `--select` runs only the named rules. `--ignore` skips them. `--list-rules` shows all rule names. `--max-findings N` exits with 0 if there are N findings or fewer. Use it to adopt the checker on old docs in CI and lower N over time.
 
